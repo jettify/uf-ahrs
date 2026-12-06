@@ -254,12 +254,16 @@ benchmark configures the chip to run at `100 MHz`.
 
 | Filter | Update | Cycles/update | Time/update at 100 MHz |
 | --- | --- | ---: | ---: |
-| Mahony | IMU | 638 | 6.38 µs |
-| Mahony | IMU + magnetometer | 1029 | 10.29 µs |
-| Madgwick | IMU | 817 | 8.17 µs |
-| Madgwick | IMU + magnetometer | 1299 | 12.99 µs |
-| VQF | IMU | 4413 | 44.13 µs |
-| VQF | IMU + magnetometer | 10282 | 102.82 µs |
+| Mahony | IMU | 1210 | 12.10 µs |
+| Mahony | IMU + magnetometer | 1668 | 16.68 µs |
+| Mahony filtered | IMU | 3952 | 39.52 µs |
+| Mahony filtered | IMU + magnetometer | 4694 | 46.94 µs |
+| Madgwick | IMU | 1597 | 15.97 µs |
+| Madgwick | IMU + magnetometer | 2132 | 21.32 µs |
+| Madgwick filtered | IMU | 3571 | 35.71 µs |
+| Madgwick filtered | IMU + magnetometer | 4366 | 43.66 µs |
+| VQF | IMU | 4530 | 45.30 µs |
+| VQF | IMU + magnetometer | 10235 | 102.35 µs |
 
 ### Memory usage
 
