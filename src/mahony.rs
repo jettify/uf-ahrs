@@ -4,6 +4,7 @@ use crate::accel_prefilter::AccelPrefilter;
 use crate::accel_prefilter::is_finite_orientation;
 use crate::accel_prefilter::is_finite_vector;
 use crate::accel_prefilter::try_normalize_finite;
+use crate::gyro_integration::can_integrate_gyro;
 use crate::gyro_integration::integrate_gyro;
 use crate::traits::Ahrs;
 use crate::traits::AhrsWithDt;
@@ -184,6 +185,20 @@ impl Mahony {
         self.update_gyro_raw(corrected, dt)
     }
 
+    fn update_raw(
+        &mut self,
+        gyro: Vector3<f32>,
+        accel: Option<Vector3<f32>>,
+        mag: Option<Vector3<f32>>,
+        seconds: f32,
+    ) -> UnitQuaternion<f32> {
+        match (accel, mag) {
+            (Some(accel), Some(mag)) => self.update_marg_raw(gyro, accel, mag, seconds),
+            (Some(accel), None) => self.update_imu_raw(gyro, accel, seconds),
+            (None, _) => self.update_gyro_raw(gyro, seconds),
+        }
+    }
+
     fn update_internal(
         &mut self,
         dt: Duration,
@@ -194,30 +209,31 @@ impl Mahony {
         let seconds = dt.as_secs_f32();
         let Some(prefilter) = self.accel_prefilter.as_mut() else {
             // True bypass: retain raw input, normalization and legacy update order.
-            return match (accel, mag) {
-                (Some(accel), Some(mag)) => self.update_marg_raw(gyro, accel, mag, seconds),
-                (Some(accel), None) => self.update_imu_raw(gyro, accel, seconds),
-                (None, _) => self.update_gyro_raw(gyro, seconds),
-            };
+            return self.update_raw(gyro, accel, mag, seconds);
         };
+        let previous_orientation = self.quaternion;
         let previous_bias = self.bias;
-        if dt.is_zero() || !is_finite_vector(gyro) || !is_finite_vector(previous_bias) {
-            return self.quaternion;
+
+        // Validate the raw rotation before changing prefilter state, even if bias
+        // cancellation would make the prefilter's rotation finite.
+        if dt.is_zero() || !can_integrate_gyro(gyro, seconds) || !is_finite_vector(previous_bias) {
+            return previous_orientation;
         }
-        let fallback = integrate_gyro(self.quaternion, gyro, seconds);
-        if !is_finite_orientation(fallback)
-            || !prefilter.integrate_gyro_frame(gyro - previous_bias, dt)
+        // Unchecked UnitQuaternions can still be normalizable; reject before
+        // advancing the prefilter if gyro prediction cannot recover a unit quaternion.
+        if !is_finite_orientation(previous_orientation)
+            && !is_finite_orientation(integrate_gyro(previous_orientation, gyro, seconds))
         {
-            return self.quaternion;
+            return previous_orientation;
         }
+        if !prefilter.integrate_gyro_frame(gyro - previous_bias, dt) {
+            return previous_orientation;
+        }
+
         let accel = accel.and_then(|accel| prefilter.filter(accel, self.params.tau_accelerometer));
-        let candidate = match (accel, mag.and_then(try_normalize_finite)) {
-            (Some(accel), Some(mag)) => self.update_marg_raw(gyro, accel, mag, seconds),
-            (Some(accel), None) => self.update_imu_raw(gyro, accel, seconds),
-            (None, _) => self.update_gyro_raw(gyro, seconds),
-        };
+        let candidate = self.update_raw(gyro, accel, mag.and_then(try_normalize_finite), seconds);
         if !is_finite_orientation(candidate) || !is_finite_vector(self.bias) {
-            self.quaternion = fallback;
+            self.quaternion = integrate_gyro(previous_orientation, gyro, seconds);
             self.bias = previous_bias;
         }
         self.quaternion
@@ -291,4 +307,50 @@ impl AhrsWithDt for Mahony {
     }
 }
 
-// Tests live in `tests/ahrs_test.rs` to share coverage across algorithms.
+// Shared algorithm tests live in `tests/ahrs_test.rs`; unit tests below cover internal state.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filtered_feedback_overflow_falls_back_and_restores_bias() {
+        let dt = Duration::from_millis(5);
+        let mut filter = Mahony::new(
+            dt,
+            MahonyParams {
+                kp: f32::MAX,
+                tau_accelerometer: Duration::from_secs(1),
+                ..Default::default()
+            },
+        );
+        let bias = Vector3::new(0.01, 0.02, -0.03);
+        filter.bias = bias;
+        let gyro = Vector3::new(0.1, -0.2, 0.3);
+        let expected = integrate_gyro(filter.orientation(), gyro, dt.as_secs_f32());
+
+        assert_eq!(filter.update_imu(gyro, Vector3::x()), expected);
+        assert_eq!(filter.bias, bias);
+    }
+
+    #[test]
+    fn filtered_raw_rotation_overflow_is_rejected_before_bias_cancellation() {
+        let dt = Duration::from_millis(5);
+        let params = MahonyParams {
+            tau_accelerometer: Duration::from_secs(1),
+            ..Default::default()
+        };
+        let mut filter = Mahony::new(dt, params);
+        let mut control = Mahony::new(dt, params);
+        let gyro = Vector3::repeat(1e25);
+        filter.bias = gyro;
+        assert_eq!(filter.update_imu(gyro, Vector3::x()), control.orientation());
+        assert_eq!(filter.bias, gyro);
+
+        filter.bias = Vector3::zeros();
+        assert_eq!(
+            filter.update_imu(Vector3::zeros(), Vector3::y()),
+            control.update_imu(Vector3::zeros(), Vector3::y())
+        );
+    }
+}
