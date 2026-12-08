@@ -254,20 +254,21 @@ benchmark configures the chip to run at `100 MHz`.
 
 | Filter | Update | Cycles/update | Time/update at 100 MHz |
 | --- | --- | ---: | ---: |
-| Mahony | IMU | 1210 | 12.10 µs |
-| Mahony | IMU + magnetometer | 1668 | 16.68 µs |
-| Mahony filtered | IMU | 3952 | 39.52 µs |
-| Mahony filtered | IMU + magnetometer | 4694 | 46.94 µs |
-| Madgwick | IMU | 1597 | 15.97 µs |
-| Madgwick | IMU + magnetometer | 2132 | 21.32 µs |
-| Madgwick filtered | IMU | 3571 | 35.71 µs |
-| Madgwick filtered | IMU + magnetometer | 4366 | 43.66 µs |
-| VQF | IMU | 4530 | 45.30 µs |
-| VQF | IMU + magnetometer | 10235 | 102.35 µs |
+| Mahony | IMU | 1265 | 12.65 µs |
+| Mahony | IMU + magnetometer | 1655 | 16.55 µs |
+| Mahony filtered | IMU | 3392 | 33.92 µs |
+| Mahony filtered | IMU + magnetometer | 4056 | 40.56 µs |
+| Madgwick | IMU | 1587 | 15.87 µs |
+| Madgwick | IMU + magnetometer | 2124 | 21.24 µs |
+| Madgwick filtered | IMU | 3568 | 35.68 µs |
+| Madgwick filtered | IMU + magnetometer | 4354 | 43.54 µs |
+| VQF | IMU | 4531 | 45.31 µs |
+| VQF | IMU + magnetometer | 10375 | 103.75 µs |
 
 ### Memory usage
 
-These measurements use release builds with default features and `defmt` disabled.
+These measurements use release builds with default features disabled and one
+size-measurement feature enabled per build.
 Reproduce them from the repository root:
 
 ```sh
@@ -277,8 +278,10 @@ just size
 just size-sections
 ```
 
-Flash total is `text + data`. Flash delta is relative to the base firmware.
-Static RAM is `data + bss`; it excludes the runtime stack, including filter state stored there.
+Flash total sums `.vector_table`, `.text`, `.rodata`, and the flash initializer for
+`.data` from the section sizes. Flash delta is relative to the base firmware.
+Static RAM sums `.data`, `.bss`, and `.uninit`. The runtime stack and any filter
+state stored there are excluded.
 All sizes below are in bytes.
 
 | Filter | Update | Flash total | Flash delta vs base | Static RAM |

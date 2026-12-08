@@ -4,6 +4,12 @@ use nalgebra::Quaternion;
 use nalgebra::UnitQuaternion;
 use nalgebra::Vector3;
 
+/// Returns whether [`integrate_gyro`] produces a finite rotation increment
+/// for the given angular velocity and timestep.
+pub(crate) fn can_integrate_gyro(gyro: Vector3<f32>, dt: f32) -> bool {
+    (gyro * (0.5 * dt)).norm_squared().is_finite()
+}
+
 /// Integrates a body-frame angular velocity (rad/s), held constant for `dt` seconds.
 pub(crate) fn integrate_gyro(
     orientation: UnitQuaternion<f32>,
