@@ -43,6 +43,23 @@ Or use the command line:
 cargo add uf-ahrs
 ```
 
+For latency-sensitive firmware, consider optimizing `uf-ahrs` for speed even
+if the rest of the application is optimized for size. Add the package override
+and enable fat LTO in your firmware workspace's root `Cargo.toml`.
+
+```toml
+[profile.release]
+lto = "fat"
+
+[profile.release.package.uf-ahrs]
+opt-level = 3
+codegen-units = 1
+```
+
+On the `STM32F411CEUx` at 100 MHz, with fat LTO across the firmware,
+`opt-level = "s"` used **1.5× to 3.9×** as many cycles per update as
+`opt-level = 3`. These runs varied the optimization level across the full firmware.
+
 ## Quick start
 
 Create a filter with a sample period, then call `update` for each sensor sample.

@@ -30,7 +30,7 @@ nalgebra = { version = "0.35", default-features = false, features = ["libm"] }
 
 [dev-dependencies]
 approx = "0.5.1"
-rstest = "0.28.0"
+rstest = "0.29.0"
 
 [lints.clippy]
 unwrap_used = "forbid"
