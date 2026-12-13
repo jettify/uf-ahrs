@@ -9,9 +9,7 @@
 
 ## Demo
 
-<video src="https://github.com/user-attachments/assets/d1891b70-1a44-4a4e-acee-5aacc891a5e4"></video>
-
-[Direct video link](https://raw.githubusercontent.com/jettify/uf-ahrs/master/docs/clip.mp4)
+![uf-ahrs attitude estimation demo](docs/clip.webp)
 
 ## Features
 
