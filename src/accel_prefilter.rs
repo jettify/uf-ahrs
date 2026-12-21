@@ -51,8 +51,13 @@ impl AccelPrefilter {
         }
     }
 
-    pub(crate) fn integrate_gyro_frame(&mut self, gyro_rate: Vector3<f32>, dt: Duration) -> bool {
-        let next_frame = integrate_gyro(self.gyro_frame, gyro_rate, dt.as_secs_f32());
+    pub(crate) fn integrate_gyro_frame(
+        &mut self,
+        gyro_rate: Vector3<f32>,
+        dt: Duration,
+        seconds: f32,
+    ) -> bool {
+        let next_frame = integrate_gyro(self.gyro_frame, gyro_rate, seconds);
         if !is_finite_orientation(next_frame) {
             return false;
         }
@@ -96,12 +101,12 @@ mod tests {
     fn test_raw_mean_and_dropouts_use_full_elapsed_time() {
         let tau = Duration::from_secs(1);
         let mut f = AccelPrefilter::new(tau).unwrap();
-        assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(250)));
+        assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(250), 0.25));
         f.filter(Vector3::z(), tau).unwrap();
-        assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(500)));
+        assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(500), 0.5));
         assert!(f.filter(Vector3::zeros(), tau).is_none());
         assert_eq!(f.accumulated_dt, Duration::from_millis(500));
-        assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(250)));
+        assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(250), 0.25));
         let actual = f.filter(Vector3::x() * 3.0, tau).unwrap();
         let expected = try_normalize_finite(Vector3::new(2.25, 0.0, 0.25)).unwrap();
         assert!((actual - expected).norm() < 1e-6);
@@ -111,13 +116,13 @@ mod tests {
     #[test]
     fn test_tau_changes_preserve_frame_but_reset_history() {
         let mut f = AccelPrefilter::new(Duration::from_secs(1)).unwrap();
-        assert!(f.integrate_gyro_frame(Vector3::new(0.2, 0.3, 0.4), Duration::from_secs(1)));
+        assert!(f.integrate_gyro_frame(Vector3::new(0.2, 0.3, 0.4), Duration::from_secs(1), 1.0));
         f.filter(Vector3::z(), Duration::from_secs(1)).unwrap();
         let frame = f.gyro_frame;
         let mut f = AccelPrefilter::reconfigure(Some(f), Duration::from_secs(2)).unwrap();
         assert_eq!(f.gyro_frame, frame);
         assert_eq!(f.accumulated_dt, Duration::ZERO);
-        assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(5)));
+        assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(5), 0.005));
         assert!(
             (f.filter(Vector3::x(), Duration::from_secs(2)).unwrap() - Vector3::x()).norm() < 1e-6
         );
@@ -210,7 +215,7 @@ mod tests {
             Vector3::new(0.0, -1.0, 0.0),
         ] {
             let mut f = AccelPrefilter::new(tau).unwrap();
-            assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(5)));
+            assert!(f.integrate_gyro_frame(Vector3::zeros(), Duration::from_millis(5), 0.005));
             assert_eq!(
                 f.filter(accel, tau).is_some(),
                 try_normalize_finite(accel).is_some(),
