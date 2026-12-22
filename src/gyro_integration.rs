@@ -1,5 +1,5 @@
 use libm::cosf;
-use libm::sinf;
+use libm::sincosf;
 use nalgebra::Quaternion;
 use nalgebra::UnitQuaternion;
 use nalgebra::Vector3;
@@ -24,12 +24,13 @@ pub(crate) fn integrate_gyro(
     let half_angle = half_rotation.norm();
     // sin(x)/x approaches 1 at zero. This expansion also preserves tiny rotations
     // whose squared norm underflows, without dividing by their angular speed.
-    let sinc = if half_angle < 1e-3 {
-        1.0 - half_angle * half_angle / 6.0
+    let (cos_half, sinc) = if half_angle < 1e-3 {
+        (cosf(half_angle), 1.0 - half_angle * half_angle / 6.0)
     } else {
-        sinf(half_angle) / half_angle
+        let (sin_half, cos_half) = sincosf(half_angle);
+        (cos_half, sin_half / half_angle)
     };
-    let increment = Quaternion::from_parts(cosf(half_angle), half_rotation * sinc);
+    let increment = Quaternion::from_parts(cos_half, half_rotation * sinc);
 
     // Body-frame increments multiply on the right: q_next = q * exp([0, gyro] dt/2).
     UnitQuaternion::from_quaternion(orientation.quaternion() * increment)

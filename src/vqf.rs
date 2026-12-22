@@ -1,8 +1,7 @@
 use crate::traits::Ahrs;
 use core::time::Duration;
-use libm::cosf;
 use libm::powf;
-use libm::sinf;
+use libm::sincosf;
 use libm::sqrtf;
 
 use nalgebra::Matrix3;
@@ -290,6 +289,10 @@ pub struct Vqf {
     gyro_rate: Duration,
     accel_rate: Duration,
     mag_rate: Duration,
+    gyro_rate_secs: f32,
+    accel_rate_secs: f32,
+    mag_rate_secs: f32,
+    tau_magnetometer_secs: f32,
 }
 
 fn gain_from_tau(tau: Duration, t_s: Duration) -> f32 {
@@ -343,6 +346,7 @@ impl Vqf {
             bias,
         };
 
+        let tau_magnetometer_secs = params.tau_magnetometer.as_secs_f32();
         Self {
             state: VqfState::new(
                 &coefficients,
@@ -356,6 +360,10 @@ impl Vqf {
             gyro_rate: gyro_sampling_rate,
             accel_rate: accel_sampling_rate,
             mag_rate: mag_sampling_rate,
+            gyro_rate_secs: gyro_sampling_rate.as_secs_f32(),
+            accel_rate_secs: accel_sampling_rate.as_secs_f32(),
+            mag_rate_secs: mag_sampling_rate.as_secs_f32(),
+            tau_magnetometer_secs,
         }
     }
 
@@ -415,11 +423,25 @@ impl Vqf {
         self.state.accelerometer * self.state.gyroscope
     }
 
+    #[inline]
+    fn apply_heading(&self, orientation: UnitQuaternion<f32>) -> UnitQuaternion<f32> {
+        if self.state.delta == 0.0 {
+            return orientation;
+        }
+        let (sin_half, cos_half) = sincosf(self.state.delta * 0.5);
+        let q = orientation.as_ref();
+        UnitQuaternion::new_unchecked(Quaternion::new(
+            cos_half * q.coords.w - sin_half * q.coords.z,
+            cos_half * q.coords.x - sin_half * q.coords.y,
+            cos_half * q.coords.y + sin_half * q.coords.x,
+            cos_half * q.coords.z + sin_half * q.coords.w,
+        ))
+    }
+
     /// Returns full orientation estimate including heading correction.
     #[must_use]
     pub fn heading_orientation(&self) -> UnitQuaternion<f32> {
-        let heading_quat = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), self.state.delta);
-        heading_quat * self.orientation()
+        self.apply_heading(self.orientation())
     }
 
     /// Runs one gyroscope + accelerometer update step.
@@ -430,12 +452,10 @@ impl Vqf {
         self.accelerometer_update(accel);
     }
 
-    fn do_magnetometer_update(&mut self, mag: Vector3<f32>) {
-        let mag_earth = self.orientation() * mag;
-        let mut mag_norm_dip = Vector2::new(
-            mag_earth.norm(),
-            -libm::asinf(mag_earth.z / mag_earth.norm()),
-        );
+    fn do_magnetometer_update(&mut self, mag_earth: Vector3<f32>) {
+        let mag_earth_norm = mag_earth.norm();
+        let mut mag_norm_dip =
+            Vector2::new(mag_earth_norm, -libm::asinf(mag_earth.z / mag_earth_norm));
         if self.parameters.magnetometer_current_tau > Duration::ZERO {
             mag_norm_dip = self
                 .state
@@ -507,14 +527,22 @@ impl Vqf {
     /// it is normalized internally. Keep units consistent across samples.
     /// Zero vectors are ignored.
     pub fn magnetometer_update(&mut self, mag: Vector3<f32>) {
+        self.magnetometer_update_with_orientation(mag, self.orientation());
+    }
+
+    fn magnetometer_update_with_orientation(
+        &mut self,
+        mag: Vector3<f32>,
+        orientation: UnitQuaternion<f32>,
+    ) {
         if mag.norm() <= f32::EPSILON {
             return;
         }
 
-        let mag_earth = self.orientation() * mag;
+        let mag_earth = orientation * mag;
 
         if self.parameters.do_magnetometer_update {
-            self.do_magnetometer_update(mag);
+            self.do_magnetometer_update(mag_earth);
         }
         self.state.last_magnetometer_disagreement_angle =
             libm::atan2f(-mag_earth.y, mag_earth.x) - self.state.delta;
@@ -537,8 +565,7 @@ impl Vqf {
                     k /= self.parameters.magnetometer_rejection_factor;
                 }
             } else {
-                let reduction =
-                    self.parameters.magnetometer_rejection_factor * self.mag_rate.as_secs_f32();
+                let reduction = self.parameters.magnetometer_rejection_factor * self.mag_rate_secs;
                 self.state.magnetometer_rejection_duration = Duration::from_secs_f32(
                     (self.state.magnetometer_rejection_duration.as_secs_f32() - reduction).max(0.0),
                 );
@@ -550,16 +577,14 @@ impl Vqf {
                 k = self.state.magnetometer_k_init;
             }
             self.state.magnetometer_k_init /= self.state.magnetometer_k_init + 1.0;
-            if self.state.magnetometer_k_init * self.parameters.tau_magnetometer.as_secs_f32()
-                < self.mag_rate.as_secs_f32()
-            {
+            if self.state.magnetometer_k_init * self.tau_magnetometer_secs < self.mag_rate_secs {
                 self.state.magnetometer_k_init = 0.0;
             }
         }
 
         self.state.delta += k * self.state.last_magnetometer_disagreement_angle;
         self.state.last_magnetometer_correction_angular_rate =
-            k * self.state.last_magnetometer_disagreement_angle / self.mag_rate.as_secs_f32();
+            k * self.state.last_magnetometer_disagreement_angle / self.mag_rate_secs;
 
         if self.state.delta > core::f32::consts::PI {
             self.state.delta -= 2.0 * core::f32::consts::PI;
@@ -585,10 +610,10 @@ impl Vqf {
         }
 
         // predict the new orientation (eq. 3)
-        let half_angle = (self.gyro_rate.as_secs_f32() * gyro_norm) / 2.;
+        let half_angle = (self.gyro_rate_secs * gyro_norm) / 2.;
 
-        let cosine = cosf(half_angle);
-        let sine = sinf(half_angle) / gyro_norm;
+        let (sin_half, cosine) = sincosf(half_angle);
+        let sine = sin_half / gyro_norm;
         let gyro_step = Quaternion::new(
             cosine,
             sine * unbiased_gyro.x,
@@ -697,7 +722,7 @@ impl Vqf {
                 Some(Vector3::from_element(self.coefficients.bias.rest_w)),
             )
         } else if self.parameters.do_bias_estimation {
-            let acc_rate = self.accel_rate.as_secs_f32();
+            let acc_rate = self.accel_rate_secs;
             (
                 Vector3::new(
                     -acc_earth.y / acc_rate + bias_lp.x
@@ -742,17 +767,27 @@ impl Vqf {
             let e = e.simd_clamp(-bias_clip_vector, bias_clip_vector);
 
             // step 2: K = P  R^T (W + R P R^T)^-1 (line 36)
-            let w_diag = Matrix3::from_diagonal(&w);
             let r_transpose = r.transpose();
             let r_p = r * self.state.bias_p;
 
             let regularization = 1e-9;
-            let w_r_p_r_t = w_diag + (r_p * r_transpose);
-            let w_r_p_r_t_inv = (w_r_p_r_t + Matrix3::identity() * regularization)
-                .try_inverse()
-                .or_else(|| {
-                    (w_r_p_r_t + Matrix3::identity() * regularization * 100.0).try_inverse()
-                });
+            let mut w_r_p_r_t = r_p * r_transpose;
+            w_r_p_r_t.m11 += w.x;
+            w_r_p_r_t.m22 += w.y;
+            w_r_p_r_t.m33 += w.z;
+
+            let mut regularized = w_r_p_r_t;
+            regularized.m11 += regularization;
+            regularized.m22 += regularization;
+            regularized.m33 += regularization;
+            let w_r_p_r_t_inv = regularized.try_inverse().or_else(|| {
+                let mut fallback = w_r_p_r_t;
+                let reg = regularization * 100.0;
+                fallback.m11 += reg;
+                fallback.m22 += reg;
+                fallback.m33 += reg;
+                fallback.try_inverse()
+            });
             let Some(w_r_p_r_t_inv) = w_r_p_r_t_inv else {
                 return;
             };
@@ -762,10 +797,23 @@ impl Vqf {
             bias += k * e;
 
             // step 4: Joseph form for numerical stability.
-            let i = Matrix3::identity();
-            let k_r = k * r;
             let p = self.state.bias_p;
-            self.state.bias_p = (i - k_r) * p * (i - k_r).transpose() + k * w_diag * k.transpose();
+            let mut i_minus_kr = -(k * r);
+            i_minus_kr.m11 += 1.0;
+            i_minus_kr.m22 += 1.0;
+            i_minus_kr.m33 += 1.0;
+            let kw = Matrix3::new(
+                k.m11 * w.x,
+                k.m12 * w.y,
+                k.m13 * w.z,
+                k.m21 * w.x,
+                k.m22 * w.y,
+                k.m23 * w.z,
+                k.m31 * w.x,
+                k.m32 * w.y,
+                k.m33 * w.z,
+            );
+            self.state.bias_p = i_minus_kr * p * i_minus_kr.transpose() + kw * k.transpose();
 
             // ensure that the new bias estimate is within the allowed range
             self.state.bias = bias.simd_clamp(-bias_clip_vector, bias_clip_vector);
@@ -863,8 +911,9 @@ impl Ahrs for Vqf {
     ) -> UnitQuaternion<f32> {
         self.gyroscope_update(gyroscope);
         self.accelerometer_update(accelerometer);
-        self.magnetometer_update(magnetometer);
-        self.heading_orientation()
+        let orientation = self.orientation();
+        self.magnetometer_update_with_orientation(magnetometer, orientation);
+        self.apply_heading(orientation)
     }
 }
 
@@ -892,8 +941,8 @@ mod tests {
 
         let gyro_norm = unbiased.norm();
         let half_angle = (sample_period.as_secs_f32() * gyro_norm) / 2.0;
-        let cosine = cosf(half_angle);
-        let sine = sinf(half_angle) / gyro_norm;
+        let cosine = libm::cosf(half_angle);
+        let sine = libm::sinf(half_angle) / gyro_norm;
         let expected = UnitQuaternion::from_quaternion(Quaternion::new(
             cosine,
             sine * unbiased.x,
