@@ -19,7 +19,8 @@ pub(crate) struct AccelLowPass {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ButterworthCoefficients {
-    dt_over_tau: f32,
+    dt: Duration,
+    tau: Duration,
     decay: f32,
     sin: f32,
     cos: f32,
@@ -35,32 +36,40 @@ impl AccelLowPass {
         (self.output, self.scaled_derivative, self.warmup_elapsed)
     }
 
-    fn cached_coefficients(&self, dt_over_tau: f32) -> ButterworthCoefficients {
+    fn cached_coefficients(&self, dt: Duration, tau: Duration) -> Option<ButterworthCoefficients> {
         // Exact equality is intentional: memoize the same scalar functions
         // without rounding the actual sample interval.
-        match self.coefficients {
-            Some(cached) if cached.dt_over_tau == dt_over_tau => cached,
-            _ => ButterworthCoefficients {
-                dt_over_tau,
-                decay: libm::expf(-dt_over_tau),
-                sin: libm::sinf(dt_over_tau),
-                cos: libm::cosf(dt_over_tau),
-            },
+        if let Some(cached) = self.coefficients
+            && cached.dt == dt
+            && cached.tau == tau
+        {
+            return Some(cached);
         }
+        let dt_over_tau = dt.as_secs_f32() / tau.as_secs_f32();
+        if dt_over_tau > 50.0 {
+            return None;
+        }
+        let (sin, cos) = libm::sincosf(dt_over_tau);
+        Some(ButterworthCoefficients {
+            dt,
+            tau,
+            decay: libm::expf(-dt_over_tau),
+            sin,
+            cos,
+        })
     }
 
     fn propagate_butterworth(
         &self,
         previous_output: Vector3<f32>,
         input: Vector3<f32>,
-        dt_over_tau: f32,
+        dt: Duration,
+        tau: Duration,
     ) -> (Vector3<f32>, Vector3<f32>, Option<ButterworthCoefficients>) {
-        if dt_over_tau > 50.0 {
+        let Some(coeffs) = self.cached_coefficients(dt, tau) else {
             // The transient has decayed below f32 precision after a gap.
             return (input, Vector3::zeros(), self.coefficients);
-        }
-
-        let coeffs = self.cached_coefficients(dt_over_tau);
+        };
         let ButterworthCoefficients {
             decay, sin, cos, ..
         } = coeffs;
@@ -89,9 +98,8 @@ impl AccelLowPass {
                 let output = previous_output + (input - previous_output) * weight;
                 (output, Vector3::zeros(), warmup_elapsed, self.coefficients)
             } else {
-                let dt_over_tau = dt.as_secs_f32() / tau.as_secs_f32();
                 let (output, scaled_derivative, coefficients) =
-                    self.propagate_butterworth(previous_output, input, dt_over_tau);
+                    self.propagate_butterworth(previous_output, input, dt, tau);
                 (output, scaled_derivative, self.warmup_elapsed, coefficients)
             }
         } else {
@@ -183,13 +191,15 @@ mod tests {
         f.filter(Vector3::x(), Duration::from_millis(5), tau)
             .unwrap();
         let cached = f.coefficients;
-        assert_eq!(cached.unwrap().dt_over_tau, 0.005);
+        assert_eq!(cached.unwrap().dt, Duration::from_millis(5));
+        assert_eq!(cached.unwrap().tau, tau);
         f.filter(Vector3::y(), Duration::from_millis(5), tau)
             .unwrap();
         assert_eq!(f.coefficients, cached);
         f.filter(Vector3::z(), Duration::from_millis(10), tau)
             .unwrap();
-        assert_eq!(f.coefficients.unwrap().dt_over_tau, 0.01);
+        assert_eq!(f.coefficients.unwrap().dt, Duration::from_millis(10));
+        assert_eq!(f.coefficients.unwrap().tau, tau);
         // Overflow in recurrence must preserve physical state and cache together.
         f.output = Some(Vector3::repeat(f32::MAX));
         let previous = f.clone();

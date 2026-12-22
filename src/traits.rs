@@ -39,8 +39,7 @@ pub trait Ahrs {
             return Vector3::zeros();
         };
 
-        let sin_heading = libm::sinf(heading);
-        let cos_heading = libm::cosf(heading);
+        let (sin_heading, cos_heading) = libm::sincosf(heading);
 
         // The normalized projection holds cos/sin of the current heading.
         // Rotate world X by current_heading - external_heading, then transform

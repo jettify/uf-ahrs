@@ -8,14 +8,11 @@ use crate::gyro_integration::integrate_gyro;
 use crate::traits::Ahrs;
 use crate::traits::AhrsWithDt;
 
-use nalgebra::Matrix4;
-use nalgebra::Matrix6;
 use nalgebra::Quaternion;
 use nalgebra::UnitQuaternion;
 use nalgebra::Vector2;
 use nalgebra::Vector3;
 use nalgebra::Vector4;
-use nalgebra::Vector6;
 
 /// Tuning parameters for the [`Madgwick`] filter.
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -47,6 +44,7 @@ impl Default for MadgwickParams {
 #[derive(Debug)]
 pub struct Madgwick {
     sample_period: Duration,
+    sample_period_secs: f32,
     accel_prefilter: Option<AccelPrefilter>,
     params: MadgwickParams,
     quaternion: UnitQuaternion<f32>,
@@ -83,6 +81,7 @@ impl Madgwick {
     ) -> Self {
         Madgwick {
             sample_period,
+            sample_period_secs: sample_period.as_secs_f32(),
             accel_prefilter: AccelPrefilter::new(params.tau_accelerometer),
             params,
             quaternion: orientation,
@@ -129,8 +128,8 @@ impl Madgwick {
         predicted: UnitQuaternion<f32>,
     ) -> UnitQuaternion<f32> {
         let q = self.quaternion.as_ref();
+        let (qw, qx, qy, qz) = (q.coords.w, q.coords.x, q.coords.y, q.coords.z);
 
-        let half: f32 = 0.5;
         let Some(accel) = accelerometer.try_normalize(f32::EPSILON) else {
             self.quaternion = predicted;
             return self.quaternion;
@@ -141,68 +140,36 @@ impl Madgwick {
         };
 
         let h = q * (Quaternion::from_parts(0.0, mag) * q.conjugate());
-        let b = Quaternion::new(
-            0.0,
-            Vector2::new(h.coords.x, h.coords.y).norm(),
-            0.0,
-            h.coords.z,
+        let bx = Vector2::new(h.coords.x, h.coords.y).norm();
+        let bz = h.coords.z;
+
+        let f0 = 2.0 * (qx * qz - qw * qy) - accel.x;
+        let f1 = 2.0 * (qw * qx + qy * qz) - accel.y;
+        let f2 = 2.0 * (0.5 - qx * qx - qy * qy) - accel.z;
+        let f3 = 2.0 * bx * (0.5 - qy * qy - qz * qz) + 2.0 * bz * (qx * qz - qw * qy) - mag.x;
+        let f4 = 2.0 * bx * (qx * qy - qw * qz) + 2.0 * bz * (qw * qx + qy * qz) - mag.y;
+        let f5 = 2.0 * bx * (qw * qy + qx * qz) + 2.0 * bz * (0.5 - qx * qx - qy * qy) - mag.z;
+
+        let g = Vector4::new(
+            -2.0 * qy * f0 + 2.0 * qx * f1 - 2.0 * bz * qy * f3
+                + (-2.0 * bx * qz + 2.0 * bz * qx) * f4
+                + 2.0 * bx * qy * f5,
+            2.0 * qz * f0 + 2.0 * qw * f1 - 4.0 * qx * f2
+                + 2.0 * bz * qz * f3
+                + (2.0 * bx * qy + 2.0 * bz * qw) * f4
+                + (2.0 * bx * qz - 4.0 * bz * qx) * f5,
+            -2.0 * qw * f0 + 2.0 * qz * f1 - 4.0 * qy * f2
+                + (-4.0 * bx * qy - 2.0 * bz * qw) * f3
+                + (2.0 * bx * qx + 2.0 * bz * qz) * f4
+                + (2.0 * bx * qw - 4.0 * bz * qy) * f5,
+            2.0 * qx * f0
+                + 2.0 * qy * f1
+                + (-4.0 * bx * qz + 2.0 * bz * qx) * f3
+                + (-2.0 * bx * qw + 2.0 * bz * qy) * f4
+                + 2.0 * bx * qx * f5,
         );
 
-        let f = Vector6::new(
-            2.0 * (q.coords.x * q.coords.z - q.coords.w * q.coords.y) - accel.x,
-            2.0 * (q.coords.w * q.coords.x + q.coords.y * q.coords.z) - accel.y,
-            2.0 * (half - q.coords.x * q.coords.x - q.coords.y * q.coords.y) - accel.z,
-            2.0 * b.coords.x * (half - q.coords.y * q.coords.y - q.coords.z * q.coords.z)
-                + 2.0 * b.coords.z * (q.coords.x * q.coords.z - q.coords.w * q.coords.y)
-                - mag.x,
-            2.0 * b.coords.x * (q.coords.x * q.coords.y - q.coords.w * q.coords.z)
-                + 2.0 * b.coords.z * (q.coords.w * q.coords.x + q.coords.y * q.coords.z)
-                - mag.y,
-            2.0 * b.coords.x * (q.coords.w * q.coords.y + q.coords.x * q.coords.z)
-                + 2.0 * b.coords.z * (half - q.coords.x * q.coords.x - q.coords.y * q.coords.y)
-                - mag.z,
-        );
-
-        let j_t = Matrix6::new(
-            -2.0 * q.coords.y,
-            2.0 * q.coords.x,
-            0.0,
-            -2.0 * b.coords.z * q.coords.y,
-            -2.0 * b.coords.x * q.coords.z + 2.0 * b.coords.z * q.coords.x,
-            2.0 * b.coords.x * q.coords.y,
-            2.0 * q.coords.z,
-            2.0 * q.coords.w,
-            -4.0 * q.coords.x,
-            2.0 * b.coords.z * q.coords.z,
-            2.0 * b.coords.x * q.coords.y + 2.0 * b.coords.z * q.coords.w,
-            2.0 * b.coords.x * q.coords.z - 4.0 * b.coords.z * q.coords.x,
-            -2.0 * q.coords.w,
-            2.0 * q.coords.z,
-            -4.0 * q.coords.y,
-            -4.0 * b.coords.x * q.coords.y - 2.0 * b.coords.z * q.coords.w,
-            2.0 * b.coords.x * q.coords.x + 2.0 * b.coords.z * q.coords.z,
-            2.0 * b.coords.x * q.coords.w - 4.0 * b.coords.z * q.coords.y,
-            2.0 * q.coords.x,
-            2.0 * q.coords.y,
-            0.0,
-            -4.0 * b.coords.x * q.coords.z + 2.0 * b.coords.z * q.coords.x,
-            -2.0 * b.coords.x * q.coords.w + 2.0 * b.coords.z * q.coords.y,
-            2.0 * b.coords.x * q.coords.x,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        );
-
-        let Some(step) = (j_t * f).try_normalize(f32::EPSILON) else {
+        let Some(step) = g.try_normalize(f32::EPSILON) else {
             self.quaternion = predicted;
             return self.quaternion;
         };
@@ -228,40 +195,24 @@ impl Madgwick {
         predicted: UnitQuaternion<f32>,
     ) -> UnitQuaternion<f32> {
         let q = self.quaternion.as_ref();
-
-        let half: f32 = 0.5;
+        let (qw, qx, qy, qz) = (q.coords.w, q.coords.x, q.coords.y, q.coords.z);
 
         let Some(accel) = accelerometer.try_normalize(f32::EPSILON) else {
             self.quaternion = predicted;
             return self.quaternion;
         };
 
-        let f = Vector4::new(
-            2.0 * (q.coords.x * q.coords.z - q.coords.w * q.coords.y) - accel.x,
-            2.0 * (q.coords.w * q.coords.x + q.coords.y * q.coords.z) - accel.y,
-            2.0 * (half - q.coords.x * q.coords.x - q.coords.y * q.coords.y) - accel.z,
-            0.0,
-        );
+        let f0 = 2.0 * (qx * qz - qw * qy) - accel.x;
+        let f1 = 2.0 * (qw * qx + qy * qz) - accel.y;
+        let f2 = 2.0 * (0.5 - qx * qx - qy * qy) - accel.z;
 
-        let j_t = Matrix4::new(
-            -2.0 * q.coords.y,
-            2.0 * q.coords.x,
-            0.0,
-            0.0,
-            2.0 * q.coords.z,
-            2.0 * q.coords.w,
-            -4.0 * q.coords.x,
-            0.0,
-            -2.0 * q.coords.w,
-            2.0 * q.coords.z,
-            -4.0 * q.coords.y,
-            0.0,
-            2.0 * q.coords.x,
-            2.0 * q.coords.y,
-            0.0,
-            0.0,
+        let g = Vector4::new(
+            -2.0 * qy * f0 + 2.0 * qx * f1,
+            2.0 * qz * f0 + 2.0 * qw * f1 - 4.0 * qx * f2,
+            -2.0 * qw * f0 + 2.0 * qz * f1 - 4.0 * qy * f2,
+            2.0 * qx * f0 + 2.0 * qy * f1,
         );
-        let Some(step) = (j_t * f).try_normalize(f32::EPSILON) else {
+        let Some(step) = g.try_normalize(f32::EPSILON) else {
             self.quaternion = predicted;
             return self.quaternion;
         };
@@ -275,16 +226,15 @@ impl Madgwick {
         self.quaternion
     }
 
-    fn update_internal(
+    fn update_filtered(
         &mut self,
         dt: Duration,
+        seconds: f32,
         gyro: Vector3<f32>,
         accel: Option<Vector3<f32>>,
         mag: Option<Vector3<f32>>,
     ) -> UnitQuaternion<f32> {
-        let seconds = dt.as_secs_f32();
         let Some(prefilter) = self.accel_prefilter.as_mut() else {
-            // True bypass: retain raw input, normalization and legacy update order.
             return match (accel, mag) {
                 (Some(accel), Some(mag)) => self.update_marg_raw(gyro, accel, mag, seconds),
                 (Some(accel), None) => self.update_imu_raw(gyro, accel, seconds),
@@ -330,8 +280,17 @@ impl Ahrs for Madgwick {
         accelerometer: Vector3<f32>,
         magnetometer: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(
+        if self.accel_prefilter.is_none() {
+            return self.update_marg_raw(
+                gyroscope,
+                accelerometer,
+                magnetometer,
+                self.sample_period_secs,
+            );
+        }
+        self.update_filtered(
             self.sample_period,
+            self.sample_period_secs,
             gyroscope,
             Some(accelerometer),
             Some(magnetometer),
@@ -343,11 +302,29 @@ impl Ahrs for Madgwick {
         gyroscope: Vector3<f32>,
         accelerometer: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(self.sample_period, gyroscope, Some(accelerometer), None)
+        if self.accel_prefilter.is_none() {
+            return self.update_imu_raw(gyroscope, accelerometer, self.sample_period_secs);
+        }
+        self.update_filtered(
+            self.sample_period,
+            self.sample_period_secs,
+            gyroscope,
+            Some(accelerometer),
+            None,
+        )
     }
 
     fn update_gyro(&mut self, gyroscope: Vector3<f32>) -> UnitQuaternion<f32> {
-        self.update_internal(self.sample_period, gyroscope, None, None)
+        if self.accel_prefilter.is_none() {
+            return self.update_gyro_raw(gyroscope, self.sample_period_secs);
+        }
+        self.update_filtered(
+            self.sample_period,
+            self.sample_period_secs,
+            gyroscope,
+            None,
+            None,
+        )
     }
 }
 
@@ -359,7 +336,17 @@ impl AhrsWithDt for Madgwick {
         accelerometer: Vector3<f32>,
         magnetometer: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(dt, gyroscope, Some(accelerometer), Some(magnetometer))
+        let seconds = dt.as_secs_f32();
+        if self.accel_prefilter.is_none() {
+            return self.update_marg_raw(gyroscope, accelerometer, magnetometer, seconds);
+        }
+        self.update_filtered(
+            dt,
+            seconds,
+            gyroscope,
+            Some(accelerometer),
+            Some(magnetometer),
+        )
     }
 
     fn update_imu_with_dt(
@@ -368,7 +355,11 @@ impl AhrsWithDt for Madgwick {
         gyroscope: Vector3<f32>,
         accelerometer: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(dt, gyroscope, Some(accelerometer), None)
+        let seconds = dt.as_secs_f32();
+        if self.accel_prefilter.is_none() {
+            return self.update_imu_raw(gyroscope, accelerometer, seconds);
+        }
+        self.update_filtered(dt, seconds, gyroscope, Some(accelerometer), None)
     }
 
     fn update_gyro_with_dt(
@@ -376,7 +367,11 @@ impl AhrsWithDt for Madgwick {
         dt: Duration,
         gyroscope: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(dt, gyroscope, None, None)
+        let seconds = dt.as_secs_f32();
+        if self.accel_prefilter.is_none() {
+            return self.update_gyro_raw(gyroscope, seconds);
+        }
+        self.update_filtered(dt, seconds, gyroscope, None, None)
     }
 }
 

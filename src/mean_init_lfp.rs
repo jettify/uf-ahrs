@@ -52,7 +52,8 @@ impl<const N: usize, const M: usize> MeanInitializedLowPassFilter<N, M> {
         y
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     #[expect(
         clippy::cast_precision_loss,
         reason = "sample_count is reasoalbly small number to check if filter initialized, depends on sample period but should be <= 10k"

@@ -44,6 +44,7 @@ impl Default for MahonyParams {
 #[derive(Debug)]
 pub struct Mahony {
     sample_period: Duration,
+    sample_period_secs: f32,
     accel_prefilter: Option<AccelPrefilter>,
     params: MahonyParams,
     /// Estimated gyroscope bias in radians per second.
@@ -79,6 +80,7 @@ impl Mahony {
     ) -> Self {
         Mahony {
             sample_period,
+            sample_period_secs: sample_period.as_secs_f32(),
             accel_prefilter: AccelPrefilter::new(params.tau_accelerometer),
             params,
             bias: Vector3::new(0.0, 0.0, 0.0),
@@ -199,16 +201,15 @@ impl Mahony {
         }
     }
 
-    fn update_internal(
+    fn update_filtered(
         &mut self,
         dt: Duration,
+        seconds: f32,
         gyro: Vector3<f32>,
         accel: Option<Vector3<f32>>,
         mag: Option<Vector3<f32>>,
     ) -> UnitQuaternion<f32> {
-        let seconds = dt.as_secs_f32();
         let Some(prefilter) = self.accel_prefilter.as_mut() else {
-            // True bypass: retain raw input, normalization and legacy update order.
             return self.update_raw(gyro, accel, mag, seconds);
         };
         let previous_orientation = self.quaternion;
@@ -252,7 +253,16 @@ impl Ahrs for Mahony {
     }
 
     fn update_gyro(&mut self, gyroscope: Vector3<f32>) -> UnitQuaternion<f32> {
-        self.update_internal(self.sample_period, gyroscope, None, None)
+        if self.accel_prefilter.is_none() {
+            return self.update_gyro_raw(gyroscope, self.sample_period_secs);
+        }
+        self.update_filtered(
+            self.sample_period,
+            self.sample_period_secs,
+            gyroscope,
+            None,
+            None,
+        )
     }
 
     fn update_imu(
@@ -260,7 +270,16 @@ impl Ahrs for Mahony {
         gyroscope: Vector3<f32>,
         accelerometer: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(self.sample_period, gyroscope, Some(accelerometer), None)
+        if self.accel_prefilter.is_none() {
+            return self.update_imu_raw(gyroscope, accelerometer, self.sample_period_secs);
+        }
+        self.update_filtered(
+            self.sample_period,
+            self.sample_period_secs,
+            gyroscope,
+            Some(accelerometer),
+            None,
+        )
     }
 
     fn update(
@@ -269,8 +288,17 @@ impl Ahrs for Mahony {
         accelerometer: Vector3<f32>,
         magnetometer: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(
+        if self.accel_prefilter.is_none() {
+            return self.update_marg_raw(
+                gyroscope,
+                accelerometer,
+                magnetometer,
+                self.sample_period_secs,
+            );
+        }
+        self.update_filtered(
             self.sample_period,
+            self.sample_period_secs,
             gyroscope,
             Some(accelerometer),
             Some(magnetometer),
@@ -286,7 +314,17 @@ impl AhrsWithDt for Mahony {
         accelerometer: Vector3<f32>,
         magnetometer: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(dt, gyroscope, Some(accelerometer), Some(magnetometer))
+        let seconds = dt.as_secs_f32();
+        if self.accel_prefilter.is_none() {
+            return self.update_marg_raw(gyroscope, accelerometer, magnetometer, seconds);
+        }
+        self.update_filtered(
+            dt,
+            seconds,
+            gyroscope,
+            Some(accelerometer),
+            Some(magnetometer),
+        )
     }
 
     fn update_imu_with_dt(
@@ -295,7 +333,11 @@ impl AhrsWithDt for Mahony {
         gyroscope: Vector3<f32>,
         accelerometer: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(dt, gyroscope, Some(accelerometer), None)
+        let seconds = dt.as_secs_f32();
+        if self.accel_prefilter.is_none() {
+            return self.update_imu_raw(gyroscope, accelerometer, seconds);
+        }
+        self.update_filtered(dt, seconds, gyroscope, Some(accelerometer), None)
     }
 
     fn update_gyro_with_dt(
@@ -303,7 +345,11 @@ impl AhrsWithDt for Mahony {
         dt: Duration,
         gyroscope: Vector3<f32>,
     ) -> UnitQuaternion<f32> {
-        self.update_internal(dt, gyroscope, None, None)
+        let seconds = dt.as_secs_f32();
+        if self.accel_prefilter.is_none() {
+            return self.update_gyro_raw(gyroscope, seconds);
+        }
+        self.update_filtered(dt, seconds, gyroscope, None, None)
     }
 }
 
